@@ -4,6 +4,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -19,8 +22,13 @@
 static bool shell_cd(word_t *dir)
 {
 	/* TODO: Execute cd. */
-
-	return 0;
+	char *path = get_word(dir);		// Extract the path from the word_t structure
+	int ret = chdir(path);
+	if (ret == -1) {				// If chdir fails, print an error message
+		fprintf(stderr, "cd: %s: No such file or directory\n", path);
+	}
+	free(path);
+	return ret == 0;
 }
 
 /**
@@ -29,8 +37,7 @@ static bool shell_cd(word_t *dir)
 static int shell_exit(void)
 {
 	/* TODO: Execute exit/quit. */
-
-	return 0; /* TODO: Replace with actual exit code. */
+	return SHELL_EXIT;
 }
 
 /**
@@ -40,12 +47,44 @@ static int shell_exit(void)
 static int parse_simple(simple_command_t *s, int level, command_t *father)
 {
 	/* TODO: Sanity checks. */
+	if (!s || !s->verb) {
+        return 0;
+	}
 
 	/* TODO: If builtin command, execute the command. */
+	char *command = get_word(s->verb); // Get the command
+
+	if (strcmp(command, "exit") == 0 || strcmp(command, "quit") == 0) { // Check if the command is exit or quit
+        free(command);
+        return shell_exit();
+    }
+
+	if (strcmp(command, "cd") == 0) { // Check if the command is cd
+        bool success;
+        if (s->params) {
+            success = shell_cd(s->params);
+        } else {
+            /* CD without parameters - do nothing */
+            success = true;
+        }
+        free(command);
+        return success ? 0 : 1;
+    }
 
 	/* TODO: If variable assignment, execute the assignment and return
 	 * the exit status.
 	 */
+	if (strchr(command, '=') != NULL) { // Check if the command is an environment variable assignment
+		/* Split the command into variable name and value */
+        char *equal_sign = strchr(command, '=');
+        *equal_sign = '\0';  // Split the string
+        char *value = equal_sign + 1;
+        
+        /* Set environment variable */
+        setenv(command, value, 1);
+        free(command);
+        return 0;
+    }
 
 	/* TODO: If external command:
 	 *   1. Fork new process
@@ -54,8 +93,89 @@ static int parse_simple(simple_command_t *s, int level, command_t *father)
 	 *   2. Wait for child
 	 *   3. Return exit status
 	 */
+	/* External command - fork and execute */
+	pid_t pid = fork();
 
-	return 0; /* TODO: Replace with actual exit status. */
+	if (pid < 0) {
+        /* Fork failed */
+        perror("fork");
+        free(command);
+        return 1;
+    } else if (pid == 0) {
+        /* Child process: I/O redirections */
+
+		/* Input redirection (<) */
+		if (s->in) { 					// Check if there is input redirection
+			/* Open input file */
+			char *in_file = get_word(s->in);
+			int fd = open(in_file, O_RDONLY);
+			if (fd < 0) {				// If open fails, print an error message
+				perror("open input");
+				exit(EXIT_FAILURE);
+			}
+			dup2(fd, STDIN_FILENO);
+			close(fd);
+			free(in_file);
+		}
+
+		/* Output redirection (> or >>) */
+		if (s->out) { 						// Check if there is output redirection
+			/* Open output file */
+			char *out_file = get_word(s->out);
+			int flags = O_WRONLY | O_CREAT;
+			if (s->io_flags & IO_OUT_APPEND) // Check if the output is to be appended
+				flags |= O_APPEND;
+			else
+				flags |= O_TRUNC;
+			
+			int fd = open(out_file, flags, 0644);
+			if (fd < 0) { 					// If open fails, print an error message
+				perror("open output");
+				exit(EXIT_FAILURE);
+			}
+			dup2(fd, STDOUT_FILENO);
+			close(fd);
+			free(out_file);
+		}
+
+		/* Error redirection (2> or 2>>) */
+		if (s->err) { 						// Check if there is error redirection
+			/* Open error file */
+			char *err_file = get_word(s->err);
+			int flags = O_WRONLY | O_CREAT;
+			if (s->io_flags & IO_ERR_APPEND) // Check if the error is to be appended
+				flags |= O_APPEND;
+			else
+				flags |= O_TRUNC;
+			
+			int fd = open(err_file, flags, 0644);
+			if (fd < 0) { 					// If open fails, print an error message
+				perror("open error");
+				exit(EXIT_FAILURE);
+			}
+			dup2(fd, STDERR_FILENO);
+			close(fd);
+			free(err_file);
+		}
+        
+        /* Execute command */
+        int argc;
+        char **argv = get_argv(s, &argc);
+        execvp(argv[0], argv);
+        
+        /* If execvp returns, there was an error */
+        fprintf(stderr, "Execution failed for '%s'\n", argv[0]);
+        exit(EXIT_FAILURE);
+    } else {
+        /* Parent process */
+        free(command);
+        
+        /* Wait for child */
+        int status;
+        waitpid(pid, &status, 0);
+        
+        return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+    }
 }
 
 /**
@@ -65,8 +185,30 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
 		command_t *father)
 {
 	/* TODO: Execute cmd1 and cmd2 simultaneously. */
-
-	return true; /* TODO: Replace with actual exit status. */
+	pid_t pid1, pid2;
+    
+    /* Fork first command */
+    pid1 = fork();
+    if (pid1 < 0) { 		// Fork failed
+        perror("fork");
+        return false;
+    } else if (pid1 == 0) { // Child process for first command
+        parse_command(cmd1, level + 1, father);
+        exit(EXIT_SUCCESS);
+    }
+    
+    /* Fork second command */
+    pid2 = fork();
+    if (pid2 < 0) { 		// Fork failed
+        perror("fork");
+        return false;
+    } else if (pid2 == 0) { // Child process for second command
+        parse_command(cmd2, level + 1, father);
+        exit(EXIT_SUCCESS);
+    }
+    
+    /* Parent process - no waiting for children (parallel execution) */
+    return true;
 }
 
 /**
