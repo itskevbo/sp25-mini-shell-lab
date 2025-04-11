@@ -4,14 +4,16 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
-#include <stdio.h>
-#include <stdlib.h>
-
 #include <fcntl.h>
 #include <unistd.h>
 
 #include "cmd.h"
 #include "utils.h"
+
+/* Self-imported header files */ 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define READ		0
 #define WRITE		1
@@ -218,8 +220,59 @@ static bool run_on_pipe(command_t *cmd1, command_t *cmd2, int level,
 		command_t *father)
 {
 	/* TODO: Redirect the output of cmd1 to the input of cmd2. */
-
-	return true; /* TODO: Replace with actual exit status. */
+	int pipefd[2];
+    pid_t pid1, pid2;
+    
+    /* Create pipe */
+    if (pipe(pipefd) == -1) {
+        perror("pipe");
+        return false;
+    }
+    
+    /* Fork first command */
+    pid1 = fork();
+    if (pid1 < 0) {
+        perror("fork");
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return false;
+    } else if (pid1 == 0) {
+        /* Child process for first command */
+        close(pipefd[0]);  /* Close read end */
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        
+        int ret = parse_command(cmd1, level + 1, father);
+        exit(ret);
+    }
+    
+    /* Fork second command */
+    pid2 = fork();
+    if (pid2 < 0) {
+        perror("fork");
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return false;
+    } else if (pid2 == 0) {
+        /* Child process for second command */
+        close(pipefd[1]);  /* Close write end */
+        dup2(pipefd[0], STDIN_FILENO);
+        close(pipefd[0]);
+        
+        int ret = parse_command(cmd2, level + 1, father);
+        exit(ret);
+    }
+    
+    /* Parent process */
+    close(pipefd[0]);
+    close(pipefd[1]);
+    
+    /* Wait for both children */
+    int status1, status2;
+    waitpid(pid1, &status1, 0);
+    waitpid(pid2, &status2, 0);
+    
+    return WIFEXITED(status2) ? WEXITSTATUS(status2) == 0 : false;
 }
 
 /**
@@ -228,43 +281,53 @@ static bool run_on_pipe(command_t *cmd1, command_t *cmd2, int level,
 int parse_command(command_t *c, int level, command_t *father)
 {
 	/* TODO: sanity checks */
+	if (!c) {
+        return 0;
+	}
 
 	if (c->op == OP_NONE) {
 		/* TODO: Execute a simple command. */
-
-		return 0; /* TODO: Replace with actual exit code of command. */
+		return parse_simple(c->scmd, level, c);
 	}
+
+	int ret_cmd1, ret_cmd2;
 
 	switch (c->op) {
 	case OP_SEQUENTIAL:
 		/* TODO: Execute the commands one after the other. */
-		break;
+		ret_cmd1 = parse_command(c->cmd1, level + 1, c);
+        ret_cmd2 = parse_command(c->cmd2, level + 1, c);
+        return ret_cmd2;  /* Return result of last command */
 
 	case OP_PARALLEL:
 		/* TODO: Execute the commands simultaneously. */
-		break;
+		return run_in_parallel(c->cmd1, c->cmd2, level + 1, c);
 
 	case OP_CONDITIONAL_NZERO:
 		/* TODO: Execute the second command only if the first one
 		 * returns non zero.
 		 */
-		break;
+		ret_cmd1 = parse_command(c->cmd1, level + 1, c);
+        if (ret_cmd1 != 0)
+            return parse_command(c->cmd2, level + 1, c);
+        return ret_cmd1;
 
 	case OP_CONDITIONAL_ZERO:
 		/* TODO: Execute the second command only if the first one
 		 * returns zero.
 		 */
-		break;
+		ret_cmd1 = parse_command(c->cmd1, level + 1, c);
+        if (ret_cmd1 == 0)
+            return parse_command(c->cmd2, level + 1, c);
+        return ret_cmd1;
 
 	case OP_PIPE:
 		/* TODO: Redirect the output of the first command to the
 		 * input of the second.
 		 */
-		break;
+		return run_on_pipe(c->cmd1, c->cmd2, level + 1, c);
 
 	default:
 		return SHELL_EXIT;
 	}
-
-	return 0; /* TODO: Replace with actual exit code of command. */
 }
