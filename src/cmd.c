@@ -318,7 +318,6 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
         return false;
     } else if (pid1 == 0) {
         /* Child process for first command */
-        setpgid(0, 0);  // Set own process group to isolate signals
         int ret = parse_command(cmd1, level + 1, father);
         exit(ret);
     }
@@ -332,10 +331,12 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
         return false;
     } else if (pid2 == 0) {
         /* Child process for second command */
-        setpgid(0, 0);  // Set own process group to isolate signals
         int ret = parse_command(cmd2, level + 1, father);
         exit(ret);
     }
+
+	// File synchronization
+	sync();
     
     /* Parent process - don't wait for children - that's what makes it parallel! */
     return true;
@@ -408,6 +409,8 @@ static bool run_on_pipe(command_t *cmd1, command_t *cmd2, int level,
     int status1, status2;
     waitpid(pid1, &status1, 0);
     waitpid(pid2, &status2, 0);
+
+	sync(); // Sync before returning
     
     /* Return status of the second command */
     return WIFEXITED(status2) ? WEXITSTATUS(status2) == 0 : false;
@@ -424,7 +427,8 @@ int parse_command(command_t *c, int level, command_t *father)
 	}
 
 	/* Reap any zombie processes from background commands */
-    while (waitpid(-1, NULL, WNOHANG) > 0){
+	int status;
+    while (waitpid(-1, &status, WNOHANG) > 0){
 		// Reaped a zombie process
 	};
 
