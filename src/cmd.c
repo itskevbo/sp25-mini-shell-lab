@@ -338,7 +338,7 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
     }
 
 	/* Parent process - wait for both children */
-    if (waitpid(pid1, &status1, 0) < 0) {
+	if (waitpid(pid1, &status1, 0) < 0) {
         perror("waitpid");
 	}
 
@@ -349,8 +349,7 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
 	/* File synchronization */ 
 	sync();
     
-    /* Return status of the combined commands (CAUSES SINGLE PIPE TEST FAILURE) */
-
+    /* Return status of the combined commands */
 	if (WIFEXITED(status1) && WIFEXITED(status2))
         return (WEXITSTATUS(status1) == 0 && WEXITSTATUS(status2) == 0);
     return false;
