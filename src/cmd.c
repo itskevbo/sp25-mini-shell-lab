@@ -312,7 +312,7 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
 	pid_t pid1, pid2;
     
 	/* Fork first command */
-	pid1 = fork();
+    pid1 = fork();
     if (pid1 < 0) {
         perror("fork");
         return false;
@@ -327,8 +327,8 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
     pid2 = fork();
     if (pid2 < 0) {
         perror("fork");
-        /* Kill first child if we can't create second */
-        kill(pid1, SIGKILL);
+        /* If we can't create second child, don't kill first one
+           as it's already running in parallel */
         return false;
     } else if (pid2 == 0) {
         /* Child process for second command */
@@ -336,17 +336,8 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
         int ret = parse_command(cmd2, level + 1, father);
         exit(ret);
     }
-
-	/* Wait for processes to avoid full blocking but still help with synchronization */
-	int status;
-    waitpid(pid1, &status, WNOHANG);
-    waitpid(pid2, &status, WNOHANG);
-
-	/* File synchronization */ 
-	usleep(10000);  // Small delay to let children start
-	sync();
     
-    /* Parent process - no waiting for children (parallel execution) */
+    /* Parent process - don't wait for children - that's what makes it parallel! */
     return true;
 }
 
@@ -376,7 +367,6 @@ static bool run_on_pipe(command_t *cmd1, command_t *cmd2, int level,
         return false;
     } else if (pid1 == 0) {
         /* Child process for first command */
-        setpgid(0, 0);  // Set own process group
         close(pipefd[0]);  /* Close read end */
         if (dup2(pipefd[1], STDOUT_FILENO) == -1) {
             perror("dup2");
@@ -391,16 +381,14 @@ static bool run_on_pipe(command_t *cmd1, command_t *cmd2, int level,
     /* Fork second command */
     pid2 = fork();
     if (pid2 < 0) {
-        perror("fork");
         /* Fork failed */
+        perror("fork");
         close(pipefd[0]);
         close(pipefd[1]);
-        /* Kill first child if second fork fails */
         kill(pid1, SIGKILL);
         return false;
     } else if (pid2 == 0) {
         /* Child process for second command */
-        setpgid(0, 0);  // Set own process group
         close(pipefd[1]);  /* Close write end */
         if (dup2(pipefd[0], STDIN_FILENO) == -1) {
             perror("dup2");
@@ -418,18 +406,10 @@ static bool run_on_pipe(command_t *cmd1, command_t *cmd2, int level,
     
     /* Wait for both children */
     int status1, status2;
-    if (waitpid(pid1, &status1, 0) == -1) {
-		perror("waitpid");
-	}
+    waitpid(pid1, &status1, 0);
+    waitpid(pid2, &status2, 0);
     
-    if (waitpid(pid2, &status2, 0) == -1) {
-		perror("waitpid");
-	}
-
-	sync(); 		// Sync before returning
-	usleep(10000);  // Small delay to ensure completion
-    
-    /* Return status of the second command (like most shells do) */
+    /* Return status of the second command */
     return WIFEXITED(status2) ? WEXITSTATUS(status2) == 0 : false;
 }
 
@@ -459,27 +439,12 @@ int parse_command(command_t *c, int level, command_t *father)
 	case OP_SEQUENTIAL:
 		/* TODO: Execute the commands one after the other. */
 		ret_cmd1 = parse_command(c->cmd1, level + 1, c);
-
-		// File synchronization
-		fsync(1);  // Force sync of stdout
-        fsync(2);  // Force sync of stderr
-        sync();    // Sync filesystems
-        usleep(10000);  // Small delay to ensure completion
-		sync();
-
-        ret_cmd2 = parse_command(c->cmd2, level + 1, c);
-        return ret_cmd2;  /* Return result of last command */
+		ret_cmd2 = parse_command(c->cmd2, level + 1, c);
+		return ret_cmd2;  /* Return result of last command */
 
 	case OP_PARALLEL:
 		/* TODO: Execute the commands simultaneously. */
-		if (!run_in_parallel(c->cmd1, c->cmd2, level + 1, c)) {
-            // Add explicit waiting time for slow operations
-            usleep(50000);  // 50ms delay
-            sync();
-        }
-        return 0;  // Return success even if parallel commands fail
-
-		// return run_in_parallel(c->cmd1, c->cmd2, level + 1, c) ? 0 : 1;
+		return run_in_parallel(c->cmd1, c->cmd2, level + 1, c) ? 0 : 1;
 
 	case OP_CONDITIONAL_NZERO:
 		/* TODO: Execute the second command only if the first one
