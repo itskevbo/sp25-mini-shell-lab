@@ -331,6 +331,9 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
         int ret = parse_command(cmd2, level + 1, father);
         exit(ret);
     }
+
+	/* File synchronization */ 
+	sync();
     
     /* Parent process - no waiting for children (parallel execution) */
     return true;
@@ -425,6 +428,11 @@ int parse_command(command_t *c, int level, command_t *father)
         return 0;
 	}
 
+	/* Reap any zombie processes from background commands */
+    while (waitpid(-1, NULL, WNOHANG) > 0){
+		// Reaped a zombie process
+	};
+
 	if (c->op == OP_NONE) {
 		/* TODO: Execute a simple command. */
 		return parse_simple(c->scmd, level, c);
@@ -436,6 +444,10 @@ int parse_command(command_t *c, int level, command_t *father)
 	case OP_SEQUENTIAL:
 		/* TODO: Execute the commands one after the other. */
 		ret_cmd1 = parse_command(c->cmd1, level + 1, c);
+
+		// File synchronization
+		sync();
+
         ret_cmd2 = parse_command(c->cmd2, level + 1, c);
         return ret_cmd2;  /* Return result of last command */
 
