@@ -155,9 +155,10 @@ static void redirect_io(simple_command_t *s)
 static bool shell_cd(word_t *dir)
 {
 	/* TODO: Execute cd. */
-	/* If no argument is provided, do nothing */
-	if (!dir)
+	/* Do nothing if no argument is provided */
+	if (!dir) {
 		return true;
+	}
 		
 	/* Extract the path from the word_t structure */
 	char *path = get_word(dir);
@@ -310,6 +311,7 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
 {
 	/* TODO: Execute cmd1 and cmd2 simultaneously. */
 	pid_t pid1, pid2;
+	int status1, status2;
     
 	/* Fork first command */
     pid1 = fork();
@@ -326,8 +328,8 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
     pid2 = fork();
     if (pid2 < 0) {
         perror("fork");
-        /* If we can't create second child, don't kill first one
-           as it's already running in parallel */
+        /* If we can't create second child, kill first one */
+        kill(pid1, SIGKILL);
         return false;
     } else if (pid2 == 0) {
         /* Child process for second command */
@@ -335,11 +337,23 @@ static bool run_in_parallel(command_t *cmd1, command_t *cmd2, int level,
         exit(ret);
     }
 
-	// File synchronization
+	/* Parent process - wait for both children */
+    if (waitpid(pid1, &status1, 0) < 0) {
+        perror("waitpid");
+	}
+
+    if (waitpid(pid2, &status2, 0) < 0) {
+        perror("waitpid");
+	}
+
+	/* File synchronization */ 
 	sync();
     
-    /* Parent process - don't wait for children - that's what makes it parallel! */
-    return true;
+    /* Return status of the combined commands (CAUSES SINGLE PIPE TEST FAILURE) */
+
+	if (WIFEXITED(status1) && WIFEXITED(status2))
+        return (WEXITSTATUS(status1) == 0 && WEXITSTATUS(status2) == 0);
+    return false;
 }
 
 /**
@@ -411,6 +425,12 @@ static bool run_on_pipe(command_t *cmd1, command_t *cmd2, int level,
     waitpid(pid2, &status2, 0);
 
 	sync(); // Sync before returning
+
+	/* Return status of the combined commands (CAUSES SINGLE PIPE FAILURE) 
+	if (WIFEXITED(status1) && WIFEXITED(status2))
+        return (WEXITSTATUS(status1) == 0 && WEXITSTATUS(status2) == 0);
+    return false;
+	*/
     
     /* Return status of the second command */
     return WIFEXITED(status2) ? WEXITSTATUS(status2) == 0 : false;
@@ -443,6 +463,7 @@ int parse_command(command_t *c, int level, command_t *father)
 	case OP_SEQUENTIAL:
 		/* TODO: Execute the commands one after the other. */
 		ret_cmd1 = parse_command(c->cmd1, level + 1, c);
+		sync();  // Sync before running the next command
 		ret_cmd2 = parse_command(c->cmd2, level + 1, c);
 		return ret_cmd2;  /* Return result of last command */
 
@@ -455,6 +476,7 @@ int parse_command(command_t *c, int level, command_t *father)
 		 * returns non zero.
 		 */
 		ret_cmd1 = parse_command(c->cmd1, level + 1, c);
+		sync();  // Sync before running the next command
         if (ret_cmd1 != 0)
             return parse_command(c->cmd2, level + 1, c);
         return ret_cmd1;
@@ -464,8 +486,8 @@ int parse_command(command_t *c, int level, command_t *father)
 		 * returns zero.
 		 */
 		ret_cmd1 = parse_command(c->cmd1, level + 1, c);
+		sync();  // Sync before running the next command
         if (ret_cmd1 == 0) {
-			sync();  // Sync before running the next command
             return parse_command(c->cmd2, level + 1, c);
 		}
         return ret_cmd1;
